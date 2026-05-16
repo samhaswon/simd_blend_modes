@@ -16,7 +16,10 @@ license = { text = "MIT" }
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: C",
+    "Programming Language :: Python :: Implementation :: CPython",
     "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "License :: OSI Approved :: MIT License",
 ]
 keywords = [
     "image",
