@@ -438,6 +438,22 @@ class TestBlendModes(unittest.TestCase):
                             )
                             self._assert_close(actual, expected, context=context)
 
+    def test_normal_uint8_rgb_packed_blocks_and_tails(self) -> None:
+        rng = np.random.default_rng(53)
+        background = rng.integers(0, 256, (1, 70, 3), dtype=np.uint8)
+        foreground = rng.integers(0, 256, (1, 70, 3), dtype=np.uint8)
+        for pixels in (3, 4, 7, 8, 15, 16, 17, 23, 31, 32, 33, 65):
+            bg = background[:, 1:pixels + 1]
+            fg = foreground[:, 2:pixels + 2]
+            for alpha in (1, 128, 254):
+                expected = ((bg.astype(np.uint32) * (255 - alpha)
+                             + fg.astype(np.uint32) * alpha + 127) // 255).astype(np.uint8)
+                for kernel in ("sse42", "avx2"):
+                    if simd_blend_modes._simd_blend_modes.kernel_available(kernel):
+                        with self.subTest(pixels=pixels, alpha=alpha, kernel=kernel):
+                            actual = simd_blend_modes.normal(bg, fg, alpha / 255, kernel)
+                            np.testing.assert_array_equal(actual, expected)
+
     def test_existing_simd_kernel_paths_match_reference_at_vector_width(self) -> None:
         dtype_pairs = [
             (np.uint8, np.uint8),

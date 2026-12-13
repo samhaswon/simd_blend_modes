@@ -22,6 +22,16 @@
 #define PY_ARRAY_UNIQUE_SYMBOL SIMD_BLEND_MODES_ARRAY_API
 #include <numpy/arrayobject.h>
 
+/* Specialize the shared loops at each caller so the compiler can see the mode
+ * callbacks and keep pixel vectors live across the blend arithmetic. */
+#if SIMD_BLEND_MODES_X86 && defined(_MSC_VER)
+  #define SIMD_BLEND_MODES_SPECIALIZE static __forceinline
+#elif SIMD_BLEND_MODES_X86 && (defined(__GNUC__) || defined(__clang__))
+  #define SIMD_BLEND_MODES_SPECIALIZE static inline __attribute__((always_inline))
+#else
+  #define SIMD_BLEND_MODES_SPECIALIZE static inline
+#endif
+
 /* ----- Runtime CPU feature detection (GCC/Clang + MSVC) ----- */
 #if SIMD_BLEND_MODES_X86
   #if defined(_MSC_VER)
@@ -169,20 +179,20 @@ typedef void *blend_comp_fn256_u8;
 #endif
 
 static const SIMD_BLEND_MODES_ALIGN16 uint8_t k_mask_rgba_r[16] = {
-    0, 4, 8, 12, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+    0, 0x80, 0x80, 0x80, 4, 0x80, 0x80, 0x80,
+    8, 0x80, 0x80, 0x80, 12, 0x80, 0x80, 0x80
 };
 static const SIMD_BLEND_MODES_ALIGN16 uint8_t k_mask_rgba_g[16] = {
-    1, 5, 9, 13, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+    1, 0x80, 0x80, 0x80, 5, 0x80, 0x80, 0x80,
+    9, 0x80, 0x80, 0x80, 13, 0x80, 0x80, 0x80
 };
 static const SIMD_BLEND_MODES_ALIGN16 uint8_t k_mask_rgba_b[16] = {
-    2, 6, 10, 14, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+    2, 0x80, 0x80, 0x80, 6, 0x80, 0x80, 0x80,
+    10, 0x80, 0x80, 0x80, 14, 0x80, 0x80, 0x80
 };
 static const SIMD_BLEND_MODES_ALIGN16 uint8_t k_mask_rgba_a[16] = {
-    3, 7, 11, 15, 0x80, 0x80, 0x80, 0x80,
-    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+    3, 0x80, 0x80, 0x80, 7, 0x80, 0x80, 0x80,
+    11, 0x80, 0x80, 0x80, 15, 0x80, 0x80, 0x80
 };
 static const SIMD_BLEND_MODES_ALIGN16 uint8_t k_mask_rgb_r[16] = {
     0, 3, 6, 9, 0x80, 0x80, 0x80, 0x80,
@@ -249,37 +259,13 @@ static inline __m256 load8_u8_to_unit_f32_avx2(const uint8_t *p, __m256 inv255) 
 static inline void load_rgba8_u8_to_u32_avx2(const uint8_t *p,
                                              __m256i *r, __m256i *g,
                                              __m256i *b, __m256i *a) {
+    // Each dword already holds one little-endian RGBA pixel.
     __m256i pixels = _mm256_loadu_si256((const __m256i *)p);
-    __m128i lo = _mm256_castsi256_si128(pixels);
-    __m128i hi = _mm256_extracti128_si256(pixels, 1);
-
-    const __m128i mask_r = _mm_load_si128((const __m128i *)k_mask_rgba_r);
-    const __m128i mask_g = _mm_load_si128((const __m128i *)k_mask_rgba_g);
-    const __m128i mask_b = _mm_load_si128((const __m128i *)k_mask_rgba_b);
-    const __m128i mask_a = _mm_load_si128((const __m128i *)k_mask_rgba_a);
-
-    __m128i r_lo = _mm_shuffle_epi8(lo, mask_r);
-    __m128i r_hi = _mm_shuffle_epi8(hi, mask_r);
-    __m128i g_lo = _mm_shuffle_epi8(lo, mask_g);
-    __m128i g_hi = _mm_shuffle_epi8(hi, mask_g);
-    __m128i b_lo = _mm_shuffle_epi8(lo, mask_b);
-    __m128i b_hi = _mm_shuffle_epi8(hi, mask_b);
-    __m128i a_lo = _mm_shuffle_epi8(lo, mask_a);
-    __m128i a_hi = _mm_shuffle_epi8(hi, mask_a);
-
-    __m128i r32_lo = _mm_cvtepu8_epi32(r_lo);
-    __m128i r32_hi = _mm_cvtepu8_epi32(r_hi);
-    __m128i g32_lo = _mm_cvtepu8_epi32(g_lo);
-    __m128i g32_hi = _mm_cvtepu8_epi32(g_hi);
-    __m128i b32_lo = _mm_cvtepu8_epi32(b_lo);
-    __m128i b32_hi = _mm_cvtepu8_epi32(b_hi);
-    __m128i a32_lo = _mm_cvtepu8_epi32(a_lo);
-    __m128i a32_hi = _mm_cvtepu8_epi32(a_hi);
-
-    *r = _mm256_inserti128_si256(_mm256_castsi128_si256(r32_lo), r32_hi, 1);
-    *g = _mm256_inserti128_si256(_mm256_castsi128_si256(g32_lo), g32_hi, 1);
-    *b = _mm256_inserti128_si256(_mm256_castsi128_si256(b32_lo), b32_hi, 1);
-    *a = _mm256_inserti128_si256(_mm256_castsi128_si256(a32_lo), a32_hi, 1);
+    __m256i mask = _mm256_set1_epi32(255);
+    *r = _mm256_and_si256(pixels, mask);
+    *g = _mm256_and_si256(_mm256_srli_epi32(pixels, 8), mask);
+    *b = _mm256_and_si256(_mm256_srli_epi32(pixels, 16), mask);
+    *a = _mm256_srli_epi32(pixels, 24);
 }
 
 static inline void load16_u8_to_unit_f32_avx2(const uint8_t *p, __m256 inv255,
@@ -308,33 +294,12 @@ static inline __m256 clamp01_ps(__m256 x) {
 static inline void load_rgba8_u8_to_unit_f32_avx2(const uint8_t *p, __m256 inv255,
                                                   __m256 *r, __m256 *g, __m256 *b,
                                                   __m256 *a) {
-    __m256i pixels = _mm256_loadu_si256((const __m256i *)p);
-    __m128i lo = _mm256_castsi256_si128(pixels);
-    __m128i hi = _mm256_extracti128_si256(pixels, 1);
-
-    const __m128i mask_r = _mm_load_si128((const __m128i *)k_mask_rgba_r);
-    const __m128i mask_g = _mm_load_si128((const __m128i *)k_mask_rgba_g);
-    const __m128i mask_b = _mm_load_si128((const __m128i *)k_mask_rgba_b);
-    const __m128i mask_a = _mm_load_si128((const __m128i *)k_mask_rgba_a);
-
-    __m128 r0 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(lo, mask_r)));
-    __m128 r1 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(hi, mask_r)));
-    __m128 g0 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(lo, mask_g)));
-    __m128 g1 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(hi, mask_g)));
-    __m128 b0 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(lo, mask_b)));
-    __m128 b1 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(hi, mask_b)));
-    __m128 a0 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(lo, mask_a)));
-    __m128 a1 = _mm_cvtepi32_ps(_mm_cvtepu8_epi32(_mm_shuffle_epi8(hi, mask_a)));
-
-    __m256 r256 = _mm256_insertf128_ps(_mm256_castps128_ps256(r0), r1, 1);
-    __m256 g256 = _mm256_insertf128_ps(_mm256_castps128_ps256(g0), g1, 1);
-    __m256 b256 = _mm256_insertf128_ps(_mm256_castps128_ps256(b0), b1, 1);
-    __m256 a256 = _mm256_insertf128_ps(_mm256_castps128_ps256(a0), a1, 1);
-
-    *r = _mm256_mul_ps(r256, inv255);
-    *g = _mm256_mul_ps(g256, inv255);
-    *b = _mm256_mul_ps(b256, inv255);
-    *a = _mm256_mul_ps(a256, inv255);
+    __m256i ri, gi, bi, ai;
+    load_rgba8_u8_to_u32_avx2(p, &ri, &gi, &bi, &ai);
+    *r = u32_to_unit_f32_avx2(ri, inv255);
+    *g = u32_to_unit_f32_avx2(gi, inv255);
+    *b = u32_to_unit_f32_avx2(bi, inv255);
+    *a = u32_to_unit_f32_avx2(ai, inv255);
 }
 
 /* Replace NaN with 0.0f (Inf is not expected from uint8-origin math). */
@@ -377,70 +342,26 @@ static inline __m128i pack_unit_f32_to_u8_rgb4(__m128 fr, __m128 fg, __m128 fb) 
     return packed;
 }
 
-static inline __m128i pack_u32_to_u8_rgb4(__m128i r, __m128i g, __m128i b) {
-    const __m128i zero = _mm_setzero_si128();
-    __m128i r16 = _mm_packus_epi32(r, zero);
-    __m128i g16 = _mm_packus_epi32(g, zero);
-    __m128i b16 = _mm_packus_epi32(b, zero);
-
-    __m128i r8 = _mm_packus_epi16(r16, zero);
-    __m128i g8 = _mm_packus_epi16(g16, zero);
-    __m128i b8 = _mm_packus_epi16(b16, zero);
-
-    const __m128i mask_r = _mm_load_si128((const __m128i *)k_mask_pack_rgb_r);
-    const __m128i mask_g = _mm_load_si128((const __m128i *)k_mask_pack_rgb_g);
-    const __m128i mask_b = _mm_load_si128((const __m128i *)k_mask_pack_rgb_b);
-
-    __m128i packed = _mm_or_si128(
-        _mm_or_si128(_mm_shuffle_epi8(r8, mask_r),
-                     _mm_shuffle_epi8(g8, mask_g)),
-        _mm_shuffle_epi8(b8, mask_b));
-
-    return packed;
-}
-
 static inline __m128i pack_unit_f32_to_u8_rgba4(__m128 fr, __m128 fg, __m128 fb, __m128 fa) {
     const __m128 scale = _mm_set1_ps(255.0f);
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i max255 = _mm_set1_epi32(255);
+    __m128i r = _mm_cvtps_epi32(_mm_mul_ps(fr, scale));
+    __m128i g = _mm_cvtps_epi32(_mm_mul_ps(fg, scale));
+    __m128i b = _mm_cvtps_epi32(_mm_mul_ps(fb, scale));
+    __m128i a = _mm_cvtps_epi32(_mm_mul_ps(fa, scale));
 
-    __m128i ir = _mm_cvtps_epi32(_mm_mul_ps(fr, scale));
-    __m128i ig = _mm_cvtps_epi32(_mm_mul_ps(fg, scale));
-    __m128i ib = _mm_cvtps_epi32(_mm_mul_ps(fb, scale));
-    __m128i ia = _mm_cvtps_epi32(_mm_mul_ps(fa, scale));
-
-    ir = _mm_min_epi32(_mm_max_epi32(ir, zero), max255);
-    ig = _mm_min_epi32(_mm_max_epi32(ig, zero), max255);
-    ib = _mm_min_epi32(_mm_max_epi32(ib, zero), max255);
-    ia = _mm_min_epi32(_mm_max_epi32(ia, zero), max255);
-
-    __m128i ir16 = _mm_packus_epi32(ir, zero);
-    __m128i ig16 = _mm_packus_epi32(ig, zero);
-    __m128i ib16 = _mm_packus_epi32(ib, zero);
-    __m128i ia16 = _mm_packus_epi32(ia, zero);
-
-    __m128i ir8 = _mm_packus_epi16(ir16, zero);
-    __m128i ig8 = _mm_packus_epi16(ig16, zero);
-    __m128i ib8 = _mm_packus_epi16(ib16, zero);
-    __m128i ia8 = _mm_packus_epi16(ia16, zero);
-
-    __m128i rg = _mm_unpacklo_epi8(ir8, ig8);
-    __m128i ba = _mm_unpacklo_epi8(ib8, ia8);
-    __m128i rgba_lo = _mm_unpacklo_epi16(rg, ba);
-    return rgba_lo;
+    // Signed saturation to 16 bits followed by unsigned byte saturation.
+    __m128i rb = _mm_packs_epi32(r, b);
+    __m128i ga = _mm_packs_epi32(g, a);
+    __m128i rg = _mm_unpacklo_epi16(rb, ga);
+    __m128i ba = _mm_unpackhi_epi16(rb, ga);
+    __m128i bytes = _mm_packus_epi16(rg, ba);
+    __m128i packed = _mm_unpacklo_epi16(bytes, _mm_srli_si128(bytes, 8));
+    return packed;
 }
 
 static inline void store_unit_f32_to_u8_rgb4(__m128 fr, __m128 fg, __m128 fb,
                                              uint8_t *out_ptr) {
     __m128i packed = pack_unit_f32_to_u8_rgb4(fr, fg, fb);
-    _mm_storel_epi64((__m128i*)out_ptr, packed);
-    __m128i tail_vec = _mm_srli_si128(packed, 8);
-    uint32_t tail = (uint32_t)_mm_cvtsi128_si32(tail_vec);
-    memcpy(out_ptr + 8, &tail, sizeof(tail));
-}
-
-static inline void store_u32_to_u8_rgb4(__m128i r, __m128i g, __m128i b, uint8_t *out_ptr) {
-    __m128i packed = pack_u32_to_u8_rgb4(r, g, b);
     _mm_storel_epi64((__m128i*)out_ptr, packed);
     __m128i tail_vec = _mm_srli_si128(packed, 8);
     uint32_t tail = (uint32_t)_mm_cvtsi128_si32(tail_vec);
@@ -466,18 +387,20 @@ static inline void store_rgba4_u8(BlendOutput *output, npy_intp index,
 
 static inline void store_rgba8_u8(BlendOutput *output, npy_intp index,
                                   __m256 r, __m256 g, __m256 b, __m256 a) {
-    uint8_t *out_ptr = output->u8 + (index * output->channels);
-    __m128 r0 = _mm256_castps256_ps128(r);
-    __m128 r1 = _mm256_extractf128_ps(r, 1);
-    __m128 g0 = _mm256_castps256_ps128(g);
-    __m128 g1 = _mm256_extractf128_ps(g, 1);
-    __m128 b0 = _mm256_castps256_ps128(b);
-    __m128 b1 = _mm256_extractf128_ps(b, 1);
-    __m128 a0 = _mm256_castps256_ps128(a);
-    __m128 a1 = _mm256_extractf128_ps(a, 1);
+    const __m256 scale = _mm256_set1_ps(255.0f);
+    __m256i ri = _mm256_cvtps_epi32(_mm256_mul_ps(r, scale));
+    __m256i gi = _mm256_cvtps_epi32(_mm256_mul_ps(g, scale));
+    __m256i bi = _mm256_cvtps_epi32(_mm256_mul_ps(b, scale));
+    __m256i ai = _mm256_cvtps_epi32(_mm256_mul_ps(a, scale));
 
-    store_unit_f32_to_u8_rgba4(r0, g0, b0, a0, out_ptr);
-    store_unit_f32_to_u8_rgba4(r1, g1, b1, a1, out_ptr + 16);
+    // Signed saturation to 16 bits followed by unsigned byte saturation.
+    __m256i rb = _mm256_packs_epi32(ri, bi);
+    __m256i ga = _mm256_packs_epi32(gi, ai);
+    __m256i rg = _mm256_unpacklo_epi16(rb, ga);
+    __m256i ba = _mm256_unpackhi_epi16(rb, ga);
+    __m256i bytes = _mm256_packus_epi16(rg, ba);
+    __m256i packed = _mm256_unpacklo_epi16(bytes, _mm256_srli_si256(bytes, 8));
+    _mm256_storeu_si256((__m256i *)(output->u8 + index * 4), packed);
 }
 
 static inline void load_rgba4_f32_to_unit_f32_sse(const float *p, __m128 inv255,
@@ -517,6 +440,22 @@ static inline void load_rgb4_f32_to_unit_f32_sse(const float *p, __m128 inv255,
     *b = _mm_mul_ps(_mm_shuffle_ps(b01, b23, _MM_SHUFFLE(2, 0, 2, 0)), inv255);
 }
 
+static inline void store_rgb4_f32_from_unit_sse(float *p, __m128 r, __m128 g, __m128 b) {
+    const __m128 scale = _mm_set1_ps(255.0f);
+    r = _mm_mul_ps(r, scale);
+    g = _mm_mul_ps(g, scale);
+    b = _mm_mul_ps(b, scale);
+    __m128 rg01 = _mm_unpacklo_ps(r, g);
+    __m128 br01 = _mm_unpacklo_ps(b, r);
+    __m128 gb01 = _mm_unpacklo_ps(g, b);
+    __m128 rg23 = _mm_unpackhi_ps(r, g);
+    __m128 br23 = _mm_unpackhi_ps(b, r);
+    __m128 gb23 = _mm_unpackhi_ps(g, b);
+    _mm_storeu_ps(p,     _mm_shuffle_ps(rg01, br01, _MM_SHUFFLE(3, 0, 1, 0)));
+    _mm_storeu_ps(p + 4, _mm_shuffle_ps(gb01, rg23, _MM_SHUFFLE(1, 0, 3, 2)));
+    _mm_storeu_ps(p + 8, _mm_shuffle_ps(br23, gb23, _MM_SHUFFLE(3, 2, 3, 0)));
+}
+
 static inline void store_rgba4_f32_from_unit_sse(float *p, __m128 r, __m128 g, __m128 b,
                                                  __m128 a) {
     __m128 scale = _mm_set1_ps(255.0f);
@@ -552,32 +491,48 @@ static inline void load_rgb8_f32_to_unit_f32_avx2(const float *p, __m128 inv255,
     *b = _mm256_set_m128(b1, b0);
 }
 
-static inline void load_rgba8_f32_to_unit_f32_avx2(const float *p, __m128 inv255,
+static inline void load_rgba8_f32_to_unit_f32_avx2(const float *p, __m256 inv255,
                                                    __m256 *r, __m256 *g, __m256 *b,
                                                    __m256 *a) {
-    __m128 r0, g0, b0, a0;
-    __m128 r1, g1, b1, a1;
-    load_rgba4_f32_to_unit_f32_sse(p, inv255, &r0, &g0, &b0, &a0);
-    load_rgba4_f32_to_unit_f32_sse(p + 16, inv255, &r1, &g1, &b1, &a1);
-    *r = _mm256_set_m128(r1, r0);
-    *g = _mm256_set_m128(g1, g0);
-    *b = _mm256_set_m128(b1, b0);
-    *a = _mm256_set_m128(a1, a0);
+    __m256 p01 = _mm256_loadu_ps(p);
+    __m256 p23 = _mm256_loadu_ps(p + 8);
+    __m256 p45 = _mm256_loadu_ps(p + 16);
+    __m256 p67 = _mm256_loadu_ps(p + 24);
+
+    // Put pixels 0-3 in the low lanes and pixels 4-7 in the high lanes.
+    __m256 p04 = _mm256_permute2f128_ps(p01, p45, 0x20);
+    __m256 p15 = _mm256_permute2f128_ps(p01, p45, 0x31);
+    __m256 p26 = _mm256_permute2f128_ps(p23, p67, 0x20);
+    __m256 p37 = _mm256_permute2f128_ps(p23, p67, 0x31);
+
+    __m256 rg01 = _mm256_unpacklo_ps(p04, p15);
+    __m256 ba01 = _mm256_unpackhi_ps(p04, p15);
+    __m256 rg23 = _mm256_unpacklo_ps(p26, p37);
+    __m256 ba23 = _mm256_unpackhi_ps(p26, p37);
+
+    *r = _mm256_mul_ps(_mm256_shuffle_ps(rg01, rg23, _MM_SHUFFLE(1, 0, 1, 0)), inv255);
+    *g = _mm256_mul_ps(_mm256_shuffle_ps(rg01, rg23, _MM_SHUFFLE(3, 2, 3, 2)), inv255);
+    *b = _mm256_mul_ps(_mm256_shuffle_ps(ba01, ba23, _MM_SHUFFLE(1, 0, 1, 0)), inv255);
+    *a = _mm256_mul_ps(_mm256_shuffle_ps(ba01, ba23, _MM_SHUFFLE(3, 2, 3, 2)), inv255);
 }
 
 static inline void store_rgba8_f32_from_unit_avx2(float *p, __m256 r, __m256 g, __m256 b,
                                                   __m256 a) {
-    __m128 r0 = _mm256_castps256_ps128(r);
-    __m128 r1 = _mm256_extractf128_ps(r, 1);
-    __m128 g0 = _mm256_castps256_ps128(g);
-    __m128 g1 = _mm256_extractf128_ps(g, 1);
-    __m128 b0 = _mm256_castps256_ps128(b);
-    __m128 b1 = _mm256_extractf128_ps(b, 1);
-    __m128 a0 = _mm256_castps256_ps128(a);
-    __m128 a1 = _mm256_extractf128_ps(a, 1);
+    const __m256 scale = _mm256_set1_ps(255.0f);
+    __m256 rg01 = _mm256_unpacklo_ps(_mm256_mul_ps(r, scale), _mm256_mul_ps(g, scale));
+    __m256 rg23 = _mm256_unpackhi_ps(_mm256_mul_ps(r, scale), _mm256_mul_ps(g, scale));
+    __m256 ba01 = _mm256_unpacklo_ps(_mm256_mul_ps(b, scale), _mm256_mul_ps(a, scale));
+    __m256 ba23 = _mm256_unpackhi_ps(_mm256_mul_ps(b, scale), _mm256_mul_ps(a, scale));
 
-    store_rgba4_f32_from_unit_sse(p, r0, g0, b0, a0);
-    store_rgba4_f32_from_unit_sse(p + 16, r1, g1, b1, a1);
+    __m256 p04 = _mm256_shuffle_ps(rg01, ba01, _MM_SHUFFLE(1, 0, 1, 0));
+    __m256 p15 = _mm256_shuffle_ps(rg01, ba01, _MM_SHUFFLE(3, 2, 3, 2));
+    __m256 p26 = _mm256_shuffle_ps(rg23, ba23, _MM_SHUFFLE(1, 0, 1, 0));
+    __m256 p37 = _mm256_shuffle_ps(rg23, ba23, _MM_SHUFFLE(3, 2, 3, 2));
+
+    _mm256_storeu_ps(p,      _mm256_permute2f128_ps(p04, p15, 0x20));
+    _mm256_storeu_ps(p + 8,  _mm256_permute2f128_ps(p26, p37, 0x20));
+    _mm256_storeu_ps(p + 16, _mm256_permute2f128_ps(p04, p15, 0x31));
+    _mm256_storeu_ps(p + 24, _mm256_permute2f128_ps(p26, p37, 0x31));
 }
 
 /* ---------- SSE4.2 skeleton (process 4 pixels via manual loads) ---------- */
@@ -594,24 +549,25 @@ static inline __m128 clamp01_ps128(__m128 x) {
     return _mm_min_ps(_mm_max_ps(x, _mm_set1_ps(0.0f)), _mm_set1_ps(1.0f));
 }
 
+static inline void load_rgba4_u8_to_u32_sse(const uint8_t *p,
+                                            __m128i *r, __m128i *g,
+                                            __m128i *b, __m128i *a) {
+    __m128i pixels = _mm_loadu_si128((const __m128i *)p);
+    *r = _mm_shuffle_epi8(pixels, _mm_load_si128((const __m128i *)k_mask_rgba_r));
+    *g = _mm_shuffle_epi8(pixels, _mm_load_si128((const __m128i *)k_mask_rgba_g));
+    *b = _mm_shuffle_epi8(pixels, _mm_load_si128((const __m128i *)k_mask_rgba_b));
+    *a = _mm_shuffle_epi8(pixels, _mm_load_si128((const __m128i *)k_mask_rgba_a));
+}
+
 static inline void load_rgba4_u8_to_unit_f32_sse(const uint8_t *p, __m128 inv255,
                                                  __m128 *r, __m128 *g, __m128 *b,
                                                  __m128 *a) {
-    __m128i pixels = _mm_loadu_si128((const __m128i *)p);
-    const __m128i mask_r = _mm_load_si128((const __m128i *)k_mask_rgba_r);
-    const __m128i mask_g = _mm_load_si128((const __m128i *)k_mask_rgba_g);
-    const __m128i mask_b = _mm_load_si128((const __m128i *)k_mask_rgba_b);
-    const __m128i mask_a = _mm_load_si128((const __m128i *)k_mask_rgba_a);
-
-    __m128i r8 = _mm_shuffle_epi8(pixels, mask_r);
-    __m128i g8 = _mm_shuffle_epi8(pixels, mask_g);
-    __m128i b8 = _mm_shuffle_epi8(pixels, mask_b);
-    __m128i a8 = _mm_shuffle_epi8(pixels, mask_a);
-
-    *r = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(r8)), inv255);
-    *g = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(g8)), inv255);
-    *b = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(b8)), inv255);
-    *a = _mm_mul_ps(_mm_cvtepi32_ps(_mm_cvtepu8_epi32(a8)), inv255);
+    __m128i ri, gi, bi, ai;
+    load_rgba4_u8_to_u32_sse(p, &ri, &gi, &bi, &ai);
+    *r = u32_to_unit_f32_sse(ri, inv255);
+    *g = u32_to_unit_f32_sse(gi, inv255);
+    *b = u32_to_unit_f32_sse(bi, inv255);
+    *a = u32_to_unit_f32_sse(ai, inv255);
 }
 
 static inline __m128i load_rgb4_u8_bytes_sse(const uint8_t *p) {
@@ -657,26 +613,6 @@ static inline void load_rgb4_u8_to_u32_sse_with_alpha(const uint8_t *p, __m128i 
                                                       __m128i *a) {
     load_rgb4_u8_to_u32_sse_from_ptr(p, r, g, b);
     *a = _mm_set1_epi32(255);
-}
-
-static inline void load_rgba4_u8_to_u32_sse(const uint8_t *p,
-                                            __m128i *r, __m128i *g,
-                                            __m128i *b, __m128i *a) {
-    __m128i pixels = _mm_loadu_si128((const __m128i *)p);
-    const __m128i mask_r = _mm_load_si128((const __m128i *)k_mask_rgba_r);
-    const __m128i mask_g = _mm_load_si128((const __m128i *)k_mask_rgba_g);
-    const __m128i mask_b = _mm_load_si128((const __m128i *)k_mask_rgba_b);
-    const __m128i mask_a = _mm_load_si128((const __m128i *)k_mask_rgba_a);
-
-    __m128i r8 = _mm_shuffle_epi8(pixels, mask_r);
-    __m128i g8 = _mm_shuffle_epi8(pixels, mask_g);
-    __m128i b8 = _mm_shuffle_epi8(pixels, mask_b);
-    __m128i a8 = _mm_shuffle_epi8(pixels, mask_a);
-
-    *r = _mm_cvtepu8_epi32(r8);
-    *g = _mm_cvtepu8_epi32(g8);
-    *b = _mm_cvtepu8_epi32(b8);
-    *a = _mm_cvtepu8_epi32(a8);
 }
 
 static inline __m128 nan_to_num_ps128(__m128 x) {
@@ -790,7 +726,7 @@ static inline __m128i pack_unit_f32_sse_to_u8(__m128 value) {
     return _mm_packus_epi16(value_i, zero);
 }
 
-static inline __m256 blend_flat_ps256(__m256 in_c, __m256 layer_c, __m256 opacity,
+SIMD_BLEND_MODES_SPECIALIZE __m256 blend_flat_ps256(__m256 in_c, __m256 layer_c, __m256 opacity,
                                       __m256 one, blend_comp_fn256 comp_avx,
                                       int clip_output) {
     __m256 comp = comp_avx(in_c, layer_c);
@@ -802,7 +738,7 @@ static inline __m256 blend_flat_ps256(__m256 in_c, __m256 layer_c, __m256 opacit
     return out;
 }
 
-static inline __m128 blend_flat_ps128(__m128 in_c, __m128 layer_c, __m128 opacity,
+SIMD_BLEND_MODES_SPECIALIZE __m128 blend_flat_ps128(__m128 in_c, __m128 layer_c, __m128 opacity,
                                       __m128 one, blend_comp_fn128 comp_sse,
                                       int clip_output) {
     __m128 comp = comp_sse(in_c, layer_c);
@@ -917,61 +853,6 @@ static inline void load_rgb4_u8_to_u32_sse(const uint8_t *data, int channels, np
     *b = _mm_set_epi32((int)b3, (int)b2, (int)b1, (int)b0);
 }
 
-static inline void load_rgb4_f32(const float *data, int channels, npy_intp index,
-                                 __m128 *r, __m128 *g, __m128 *b) {
-    npy_intp base0 = (index + 0) * channels;
-    npy_intp base1 = (index + 1) * channels;
-    npy_intp base2 = (index + 2) * channels;
-    npy_intp base3 = (index + 3) * channels;
-
-    float r0 = read_channel_f32(data, base0 + 0);
-    float g0 = read_channel_f32(data, base0 + 1);
-    float b0 = read_channel_f32(data, base0 + 2);
-    float r1 = read_channel_f32(data, base1 + 0);
-    float g1 = read_channel_f32(data, base1 + 1);
-    float b1 = read_channel_f32(data, base1 + 2);
-    float r2 = read_channel_f32(data, base2 + 0);
-    float g2 = read_channel_f32(data, base2 + 1);
-    float b2 = read_channel_f32(data, base2 + 2);
-    float r3 = read_channel_f32(data, base3 + 0);
-    float g3 = read_channel_f32(data, base3 + 1);
-    float b3 = read_channel_f32(data, base3 + 2);
-
-    *r = _mm_set_ps(r3, r2, r1, r0);
-    *g = _mm_set_ps(g3, g2, g1, g0);
-    *b = _mm_set_ps(b3, b2, b1, b0);
-}
-
-static inline __m128 load_alpha4_u8(const uint8_t *data, int channels, npy_intp index) {
-    if (channels == 4) {
-        npy_intp base0 = (index + 0) * channels + 3;
-        npy_intp base1 = (index + 1) * channels + 3;
-        npy_intp base2 = (index + 2) * channels + 3;
-        npy_intp base3 = (index + 3) * channels + 3;
-        float a0 = read_channel_u8(data, base0);
-        float a1 = read_channel_u8(data, base1);
-        float a2 = read_channel_u8(data, base2);
-        float a3 = read_channel_u8(data, base3);
-        return _mm_set_ps(a3, a2, a1, a0);
-    }
-    return _mm_set1_ps(1.0f);
-}
-
-static inline __m128 load_alpha4_f32(const float *data, int channels, npy_intp index) {
-    if (channels == 4) {
-        npy_intp base0 = (index + 0) * channels + 3;
-        npy_intp base1 = (index + 1) * channels + 3;
-        npy_intp base2 = (index + 2) * channels + 3;
-        npy_intp base3 = (index + 3) * channels + 3;
-        float a0 = read_channel_f32(data, base0);
-        float a1 = read_channel_f32(data, base1);
-        float a2 = read_channel_f32(data, base2);
-        float a3 = read_channel_f32(data, base3);
-        return _mm_set_ps(a3, a2, a1, a0);
-    }
-    return _mm_set1_ps(1.0f);
-}
-
 static inline void load_rgb4(const BlendArray *array, npy_intp index,
                              __m128 *r, __m128 *g, __m128 *b) {
     npy_intp base0 = (index + 0) * array->channels;
@@ -1014,24 +895,12 @@ static inline __m128 load_alpha4(const BlendArray *array, npy_intp index) {
 
 static inline void store_rgb4(BlendOutput *output, npy_intp index,
                               __m128 r, __m128 g, __m128 b) {
-    if (output->is_uint8 && output->channels == 3) {
-        uint8_t *out_ptr = output->u8 + (index * output->channels);
+    if (output->is_uint8) {
+        uint8_t *out_ptr = output->u8 + (index * 3);
         store_unit_f32_to_u8_rgb4(r, g, b, out_ptr);
-        return;
-    }
-
-    float rv[4];
-    float gv[4];
-    float bv[4];
-    _mm_storeu_ps(rv, r);
-    _mm_storeu_ps(gv, g);
-    _mm_storeu_ps(bv, b);
-
-    for (int i = 0; i < 4; ++i) {
-        npy_intp base = (index + i) * output->channels;
-        write_channel(output, base + 0, rv[i]);
-        write_channel(output, base + 1, gv[i]);
-        write_channel(output, base + 2, bv[i]);
+    } else {
+        float *out_ptr = output->f32 + index * 3;
+        store_rgb4_f32_from_unit_sse(out_ptr, r, g, b);
     }
 }
 
@@ -1146,46 +1015,6 @@ static inline void load_rgb8_u8_to_u32_avx2_with_alpha(const uint8_t *data, npy_
     *a = _mm256_set1_epi32(255);
 }
 
-static inline void load_rgb8_f32(const float *data, int channels, npy_intp index,
-                                 __m256 *r, __m256 *g, __m256 *b) {
-    float rv[8];
-    float gv[8];
-    float bv[8];
-    for (int i = 0; i < 8; ++i) {
-        npy_intp base = (index + i) * channels;
-        rv[i] = read_channel_f32(data, base + 0);
-        gv[i] = read_channel_f32(data, base + 1);
-        bv[i] = read_channel_f32(data, base + 2);
-    }
-    *r = _mm256_set_ps(rv[7], rv[6], rv[5], rv[4], rv[3], rv[2], rv[1], rv[0]);
-    *g = _mm256_set_ps(gv[7], gv[6], gv[5], gv[4], gv[3], gv[2], gv[1], gv[0]);
-    *b = _mm256_set_ps(bv[7], bv[6], bv[5], bv[4], bv[3], bv[2], bv[1], bv[0]);
-}
-
-static inline __m256 load_alpha8_u8(const uint8_t *data, int channels, npy_intp index) {
-    if (channels == 4) {
-        float av[8];
-        for (int i = 0; i < 8; ++i) {
-            npy_intp base = (index + i) * channels + 3;
-            av[i] = read_channel_u8(data, base);
-        }
-        return _mm256_set_ps(av[7], av[6], av[5], av[4], av[3], av[2], av[1], av[0]);
-    }
-    return _mm256_set1_ps(1.0f);
-}
-
-static inline __m256 load_alpha8_f32(const float *data, int channels, npy_intp index) {
-    if (channels == 4) {
-        float av[8];
-        for (int i = 0; i < 8; ++i) {
-            npy_intp base = (index + i) * channels + 3;
-            av[i] = read_channel_f32(data, base);
-        }
-        return _mm256_set_ps(av[7], av[6], av[5], av[4], av[3], av[2], av[1], av[0]);
-    }
-    return _mm256_set1_ps(1.0f);
-}
-
 static inline __m256 load_alpha8(const BlendArray *array, npy_intp index) {
     if (array->channels == 4) {
         float av[8];
@@ -1200,8 +1029,8 @@ static inline __m256 load_alpha8(const BlendArray *array, npy_intp index) {
 
 static inline void store_rgb8(BlendOutput *output, npy_intp index,
                               __m256 r, __m256 g, __m256 b) {
-    if (output->is_uint8 && output->channels == 3) {
-        uint8_t *out_ptr = output->u8 + (index * output->channels);
+    if (output->is_uint8) {
+        uint8_t *out_ptr = output->u8 + (index * 3);
         __m128 r0 = _mm256_castps256_ps128(r);
         __m128 r1 = _mm256_extractf128_ps(r, 1);
         __m128 g0 = _mm256_castps256_ps128(g);
@@ -1211,21 +1040,12 @@ static inline void store_rgb8(BlendOutput *output, npy_intp index,
 
         store_unit_f32_to_u8_rgb4(r0, g0, b0, out_ptr);
         store_unit_f32_to_u8_rgb4(r1, g1, b1, out_ptr + 12);
-        return;
-    }
-
-    float rv[8];
-    float gv[8];
-    float bv[8];
-    _mm256_storeu_ps(rv, r);
-    _mm256_storeu_ps(gv, g);
-    _mm256_storeu_ps(bv, b);
-
-    for (int i = 0; i < 8; ++i) {
-        npy_intp base = (index + i) * output->channels;
-        write_channel(output, base + 0, rv[i]);
-        write_channel(output, base + 1, gv[i]);
-        write_channel(output, base + 2, bv[i]);
+    } else {
+        float *out_ptr = output->f32 + index * 3;
+        store_rgb4_f32_from_unit_sse(out_ptr, _mm256_castps256_ps128(r),
+                                     _mm256_castps256_ps128(g), _mm256_castps256_ps128(b));
+        store_rgb4_f32_from_unit_sse(out_ptr + 12, _mm256_extractf128_ps(r, 1),
+                                     _mm256_extractf128_ps(g, 1), _mm256_extractf128_ps(b, 1));
     }
 }
 
@@ -1394,7 +1214,7 @@ static inline int copy_background(const BlendArray *background, BlendOutput *out
     return 1;
 }
 
-static inline PyObject *blend_ratio_mode_simd(PyObject *args,
+SIMD_BLEND_MODES_SPECIALIZE PyObject *blend_ratio_mode_simd(PyObject *args,
                                        blend_comp_fn comp_scalar,
                                        blend_comp_fn128 comp_sse,
                                        blend_comp_fn256 comp_avx,
@@ -1884,7 +1704,7 @@ static inline PyObject *blend_ratio_mode_simd(PyObject *args,
                     if (foreground.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             foreground.f32 + (index * foreground.channels),
-                            inv255128,
+                            inv255256,
                             &layer_r,
                             &layer_g,
                             &layer_b,
@@ -1949,7 +1769,7 @@ static inline PyObject *blend_ratio_mode_simd(PyObject *args,
                     if (background.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             background.f32 + (index * background.channels),
-                            inv255128,
+                            inv255256,
                             &in_r,
                             &in_g,
                             &in_b,
@@ -2027,7 +1847,7 @@ static inline PyObject *blend_ratio_mode_simd(PyObject *args,
                     if (background.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             background.f32 + (index * background.channels),
-                            inv255128,
+                            inv255256,
                             &in_r,
                             &in_g,
                             &in_b,
@@ -2047,7 +1867,7 @@ static inline PyObject *blend_ratio_mode_simd(PyObject *args,
                     if (foreground.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             foreground.f32 + (index * foreground.channels),
-                            inv255128,
+                            inv255256,
                             &layer_r,
                             &layer_g,
                             &layer_b,
@@ -2671,6 +2491,128 @@ static inline PyObject *blend_ratio_mode_simd(PyObject *args,
     return (PyObject *)output.array;
 }
 
+#if SIMD_BLEND_MODES_X86 && (defined(__AVX2__) || defined(__SSE4_1__))
+static inline int normal_rgb_u8_alpha(float opacity) {
+    int alpha = (int)lroundf(opacity * 255.0f);
+    if (alpha < 0) {
+        return 0;
+    }
+    return alpha > 255 ? 255 : alpha;
+}
+
+static inline void normal_rgb_u8_remainder(const uint8_t *bg, const uint8_t *fg, uint8_t *out,
+                                           npy_intp elem, npy_intp elements, int alpha) {
+    for (; elem < elements; ++elem) {
+        unsigned int sum = bg[elem] * (255 - alpha) + fg[elem] * alpha + 128;
+        out[elem] = (uint8_t)((sum + (sum >> 8)) >> 8);
+    }
+}
+#endif
+
+#if SIMD_BLEND_MODES_X86 && defined(__AVX2__)
+static inline __m256i normal_u8_mix_avx2(__m256i bg, __m256i fg,
+                                           __m256i inv_alpha, __m256i alpha) {
+    __m256i sum = _mm256_add_epi16(_mm256_mullo_epi16(bg, inv_alpha),
+                                  _mm256_mullo_epi16(fg, alpha));
+    // Round the division by 255. The largest intermediate is 65407.
+    sum = _mm256_add_epi16(sum, _mm256_set1_epi16(128));
+    return _mm256_srli_epi16(_mm256_add_epi16(sum, _mm256_srli_epi16(sum, 8)), 8);
+}
+
+static inline npy_intp normal_rgb_u8_avx2(const uint8_t *bg, const uint8_t *fg, uint8_t *out,
+                                        npy_intp index, npy_intp pixels, float opacity) {
+    int opacity_u8 = normal_rgb_u8_alpha(opacity);
+    const __m256i alpha = _mm256_set1_epi16((short)opacity_u8);
+    const __m256i inv_alpha = _mm256_set1_epi16((short)(255 - opacity_u8));
+    const __m256i zero = _mm256_setzero_si256();
+    // Match the fixed-point path's pixel coverage before handing off the scalar tail.
+    npy_intp end = pixels - (pixels - index) % 8;
+    npy_intp elements = end * 3;
+    npy_intp elem = index * 3;
+    for (; elem <= elements - 32; elem += 32) {
+        __m256i bg_bytes = _mm256_loadu_si256((const __m256i *)(bg + elem));
+        __m256i fg_bytes = _mm256_loadu_si256((const __m256i *)(fg + elem));
+        __m256i lo = normal_u8_mix_avx2(_mm256_unpacklo_epi8(bg_bytes, zero),
+                                        _mm256_unpacklo_epi8(fg_bytes, zero), inv_alpha, alpha);
+        __m256i hi = normal_u8_mix_avx2(_mm256_unpackhi_epi8(bg_bytes, zero),
+                                        _mm256_unpackhi_epi8(fg_bytes, zero), inv_alpha, alpha);
+        _mm256_storeu_si256((__m256i *)(out + elem), _mm256_packus_epi16(lo, hi));
+    }
+    normal_rgb_u8_remainder(bg, fg, out, elem, elements, opacity_u8);
+    return end;
+}
+#endif
+
+#if SIMD_BLEND_MODES_X86 && defined(__SSE4_1__)
+static inline __m128i normal_u8_mix_sse(__m128i bg, __m128i fg,
+                                           __m128i inv_alpha, __m128i alpha) {
+    __m128i sum = _mm_add_epi16(_mm_mullo_epi16(bg, inv_alpha),
+                                  _mm_mullo_epi16(fg, alpha));
+    // Round the division by 255. The largest intermediate is 65407.
+    sum = _mm_add_epi16(sum, _mm_set1_epi16(128));
+    return _mm_srli_epi16(_mm_add_epi16(sum, _mm_srli_epi16(sum, 8)), 8);
+}
+
+static inline npy_intp normal_rgb_u8_sse(const uint8_t *bg, const uint8_t *fg, uint8_t *out,
+                                        npy_intp index, npy_intp pixels, float opacity) {
+    int opacity_u8 = normal_rgb_u8_alpha(opacity);
+    const __m128i alpha = _mm_set1_epi16((short)opacity_u8);
+    const __m128i inv_alpha = _mm_set1_epi16((short)(255 - opacity_u8));
+    const __m128i zero = _mm_setzero_si128();
+    // Match the fixed-point path's pixel coverage before handing off the scalar tail.
+    npy_intp end = pixels - (pixels - index) % 4;
+    npy_intp elements = end * 3;
+    npy_intp elem = index * 3;
+    for (; elem <= elements - 16; elem += 16) {
+        __m128i bg_bytes = _mm_loadu_si128((const __m128i *)(bg + elem));
+        __m128i fg_bytes = _mm_loadu_si128((const __m128i *)(fg + elem));
+        __m128i lo = normal_u8_mix_sse(_mm_unpacklo_epi8(bg_bytes, zero),
+                                        _mm_unpacklo_epi8(fg_bytes, zero), inv_alpha, alpha);
+        __m128i hi = normal_u8_mix_sse(_mm_unpackhi_epi8(bg_bytes, zero),
+                                        _mm_unpackhi_epi8(fg_bytes, zero), inv_alpha, alpha);
+        _mm_storeu_si128((__m128i *)(out + elem), _mm_packus_epi16(lo, hi));
+    }
+    normal_rgb_u8_remainder(bg, fg, out, elem, elements, opacity_u8);
+    return end;
+}
+#endif
+
+#if SIMD_BLEND_MODES_X86 && defined(__AVX2__)
+static inline npy_intp normal_rgb_f32_avx2(const float *bg, const float *fg, float *out,
+                                         npy_intp index, npy_intp pixels, float opacity) {
+    const __m256 inv255 = _mm256_set1_ps(1.0f / 255.0f);
+    const __m256 scale = _mm256_set1_ps(255.0f);
+    const __m256 alpha = _mm256_set1_ps(opacity);
+    const __m256 inv_alpha = _mm256_set1_ps(1.0f - opacity);
+    npy_intp end = pixels - (pixels - index) % 8;
+    for (npy_intp elem = index * 3; elem < end * 3; elem += 8) {
+        __m256 bg_unit = _mm256_mul_ps(_mm256_loadu_ps(bg + elem), inv255);
+        __m256 fg_unit = _mm256_mul_ps(_mm256_loadu_ps(fg + elem), inv255);
+        __m256 mixed = mul_add_ps256(bg_unit, inv_alpha, _mm256_mul_ps(fg_unit, alpha));
+        _mm256_storeu_ps(out + elem, _mm256_mul_ps(mixed, scale));
+    }
+    return end;
+}
+#endif
+
+#if SIMD_BLEND_MODES_X86 && defined(__SSE4_1__)
+static inline npy_intp normal_rgb_f32_sse(const float *bg, const float *fg, float *out,
+                                         npy_intp index, npy_intp pixels, float opacity) {
+    const __m128 inv255 = _mm_set1_ps(1.0f / 255.0f);
+    const __m128 scale = _mm_set1_ps(255.0f);
+    const __m128 alpha = _mm_set1_ps(opacity);
+    const __m128 inv_alpha = _mm_set1_ps(1.0f - opacity);
+    npy_intp end = pixels - (pixels - index) % 4;
+    for (npy_intp elem = index * 3; elem < end * 3; elem += 4) {
+        __m128 bg_unit = _mm_mul_ps(_mm_loadu_ps(bg + elem), inv255);
+        __m128 fg_unit = _mm_mul_ps(_mm_loadu_ps(fg + elem), inv255);
+        __m128 mixed = mul_add_ps128(bg_unit, inv_alpha, _mm_mul_ps(fg_unit, alpha));
+        _mm_storeu_ps(out + elem, _mm_mul_ps(mixed, scale));
+    }
+    return end;
+}
+#endif
+
 static inline PyObject *blend_normal_mode(PyObject *args) {
     BlendArray background = {0};
     BlendArray foreground = {0};
@@ -2794,63 +2736,8 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
         if (background.is_uint8) {
             if (foreground.is_uint8) {
                 if (background.channels == 3 && foreground.channels == 3) {
-                    uint8_t *out_ptr = output.u8 + (index * output.channels);
-                    int alpha_u8 = (int)lroundf(opacity * 255.0f);
-                    if (alpha_u8 < 0) {
-                        alpha_u8 = 0;
-                    } else if (alpha_u8 > 255) {
-                        alpha_u8 = 255;
-                    }
-                    int inv_alpha_u8 = 255 - alpha_u8;
-                    const __m256i alpha256 = _mm256_set1_epi32(alpha_u8);
-                    const __m256i inv_alpha256 = _mm256_set1_epi32(inv_alpha_u8);
-                    const __m256i rounding = _mm256_set1_epi32(128);
-
-                    for (; index + 7 < pixels; index += 8) {
-                        npy_intp prefetch_index = index + prefetch_distance;
-                        _mm_prefetch((const char *)(background.u8 + (prefetch_index * 3)),
-                                     _MM_HINT_T0);
-                        _mm_prefetch((const char *)(foreground.u8 + (prefetch_index * 3)),
-                                     _MM_HINT_T0);
-
-                        __m256i in_r_u, in_g_u, in_b_u, in_a_u;
-                        __m256i layer_r_u, layer_g_u, layer_b_u, layer_a_u;
-                        load_rgb8_u8_to_u32_avx2_with_alpha(background.u8, index,
-                                                            &in_r_u, &in_g_u, &in_b_u,
-                                                            &in_a_u);
-                        load_rgb8_u8_to_u32_avx2_with_alpha(foreground.u8, index,
-                                                            &layer_r_u, &layer_g_u, &layer_b_u,
-                                                            &layer_a_u);
-
-                        __m256i sum_r = _mm256_add_epi32(_mm256_mullo_epi32(in_r_u, inv_alpha256),
-                                                         _mm256_mullo_epi32(layer_r_u, alpha256));
-                        __m256i sum_g = _mm256_add_epi32(_mm256_mullo_epi32(in_g_u, inv_alpha256),
-                                                         _mm256_mullo_epi32(layer_g_u, alpha256));
-                        __m256i sum_b = _mm256_add_epi32(_mm256_mullo_epi32(in_b_u, inv_alpha256),
-                                                         _mm256_mullo_epi32(layer_b_u, alpha256));
-
-                        sum_r = _mm256_add_epi32(sum_r, rounding);
-                        sum_g = _mm256_add_epi32(sum_g, rounding);
-                        sum_b = _mm256_add_epi32(sum_b, rounding);
-                        sum_r = _mm256_add_epi32(sum_r, _mm256_srli_epi32(sum_r, 8));
-                        sum_g = _mm256_add_epi32(sum_g, _mm256_srli_epi32(sum_g, 8));
-                        sum_b = _mm256_add_epi32(sum_b, _mm256_srli_epi32(sum_b, 8));
-                        __m256i out_r_u = _mm256_srli_epi32(sum_r, 8);
-                        __m256i out_g_u = _mm256_srli_epi32(sum_g, 8);
-                        __m256i out_b_u = _mm256_srli_epi32(sum_b, 8);
-
-                        __m128i r0 = _mm256_castsi256_si128(out_r_u);
-                        __m128i r1 = _mm256_extracti128_si256(out_r_u, 1);
-                        __m128i g0 = _mm256_castsi256_si128(out_g_u);
-                        __m128i g1 = _mm256_extracti128_si256(out_g_u, 1);
-                        __m128i b0 = _mm256_castsi256_si128(out_b_u);
-                        __m128i b1 = _mm256_extracti128_si256(out_b_u, 1);
-
-                        store_u32_to_u8_rgb4(r0, g0, b0, out_ptr);
-                        store_u32_to_u8_rgb4(r1, g1, b1, out_ptr + 12);
-
-                        out_ptr += 24;
-                    }
+                    index = normal_rgb_u8_avx2(background.u8, foreground.u8, output.u8,
+                                               index, pixels, opacity);
                 } else {
                 for (; index + 7 < pixels; index += 8) {
                     npy_intp prefetch_index = index + prefetch_distance;
@@ -2970,7 +2857,7 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                     if (foreground.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             foreground.f32 + (index * foreground.channels),
-                            inv255128,
+                            inv255256,
                             &layer_r,
                             &layer_g,
                             &layer_b,
@@ -3033,7 +2920,7 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                     if (background.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             background.f32 + (index * background.channels),
-                            inv255128,
+                            inv255256,
                             &in_r,
                             &in_g,
                             &in_b,
@@ -3102,6 +2989,11 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                         store_alpha8(&output, index, out_a);
                     }
                 }
+            } else if (background.channels == 3 && foreground.channels == 3 &&
+                       (1.0f - opacity) + opacity == 1.0f) {
+                // With opaque inputs and a unit denominator, RGB channels are independent.
+                index = normal_rgb_f32_avx2(background.f32, foreground.f32, output.f32,
+                                           index, pixels, opacity);
             } else {
                 for (; index + 7 < pixels; index += 8) {
                     npy_intp prefetch_index = index + prefetch_distance;
@@ -3115,7 +3007,7 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                     if (background.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             background.f32 + (index * background.channels),
-                            inv255128,
+                            inv255256,
                             &in_r,
                             &in_g,
                             &in_b,
@@ -3135,7 +3027,7 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                     if (foreground.channels == 4) {
                         load_rgba8_f32_to_unit_f32_avx2(
                             foreground.f32 + (index * foreground.channels),
-                            inv255128,
+                            inv255256,
                             &layer_r,
                             &layer_g,
                             &layer_b,
@@ -3199,56 +3091,8 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
         if (background.is_uint8) {
             if (foreground.is_uint8) {
                 if (background.channels == 3 && foreground.channels == 3) {
-                    uint8_t *out_ptr = output.u8 + (index * output.channels);
-                    int alpha_u8 = (int)lroundf(opacity * 255.0f);
-                    if (alpha_u8 < 0) {
-                        alpha_u8 = 0;
-                    } else if (alpha_u8 > 255) {
-                        alpha_u8 = 255;
-                    }
-                    int inv_alpha_u8 = 255 - alpha_u8;
-                    const __m128i alpha128 = _mm_set1_epi32(alpha_u8);
-                    const __m128i inv_alpha128 = _mm_set1_epi32(inv_alpha_u8);
-                    const __m128i rounding128 = _mm_set1_epi32(128);
-
-                    for (; index + 3 < pixels; index += 4) {
-                        __m128i in_r_u, in_g_u, in_b_u, in_a_u;
-                        __m128i layer_r_u, layer_g_u, layer_b_u, layer_a_u;
-                        load_rgb4_u8_to_u32_sse_with_alpha(
-                            background.u8 + (index * 3),
-                            &in_r_u,
-                            &in_g_u,
-                            &in_b_u,
-                            &in_a_u
-                        );
-                        load_rgb4_u8_to_u32_sse_with_alpha(
-                            foreground.u8 + (index * 3),
-                            &layer_r_u,
-                            &layer_g_u,
-                            &layer_b_u,
-                            &layer_a_u
-                        );
-
-                        __m128i sum_r = _mm_add_epi32(_mm_mullo_epi32(in_r_u, inv_alpha128),
-                                                      _mm_mullo_epi32(layer_r_u, alpha128));
-                        __m128i sum_g = _mm_add_epi32(_mm_mullo_epi32(in_g_u, inv_alpha128),
-                                                      _mm_mullo_epi32(layer_g_u, alpha128));
-                        __m128i sum_b = _mm_add_epi32(_mm_mullo_epi32(in_b_u, inv_alpha128),
-                                                      _mm_mullo_epi32(layer_b_u, alpha128));
-
-                        sum_r = _mm_add_epi32(sum_r, rounding128);
-                        sum_g = _mm_add_epi32(sum_g, rounding128);
-                        sum_b = _mm_add_epi32(sum_b, rounding128);
-                        sum_r = _mm_add_epi32(sum_r, _mm_srli_epi32(sum_r, 8));
-                        sum_g = _mm_add_epi32(sum_g, _mm_srli_epi32(sum_g, 8));
-                        sum_b = _mm_add_epi32(sum_b, _mm_srli_epi32(sum_b, 8));
-                        __m128i out_r_u = _mm_srli_epi32(sum_r, 8);
-                        __m128i out_g_u = _mm_srli_epi32(sum_g, 8);
-                        __m128i out_b_u = _mm_srli_epi32(sum_b, 8);
-
-                        store_u32_to_u8_rgb4(out_r_u, out_g_u, out_b_u, out_ptr);
-                        out_ptr += 12;
-                    }
+                    index = normal_rgb_u8_sse(background.u8, foreground.u8, output.u8,
+                                               index, pixels, opacity);
                 } else {
                 for (; index + 3 < pixels; index += 4) {
                     __m128i in_r_u, in_g_u, in_b_u, in_a_u;
@@ -3475,6 +3319,11 @@ static inline PyObject *blend_normal_mode(PyObject *args) {
                         store_alpha4(&output, index, out_a);
                     }
                 }
+            } else if (background.channels == 3 && foreground.channels == 3 &&
+                       (1.0f - opacity) + opacity == 1.0f) {
+                // With opaque inputs and a unit denominator, RGB channels are independent.
+                index = normal_rgb_f32_sse(background.f32, foreground.f32, output.f32,
+                                           index, pixels, opacity);
             } else {
                 for (; index + 3 < pixels; index += 4) {
                     __m128 in_r, in_g, in_b, in_a;
@@ -4726,7 +4575,80 @@ static inline void lch_blend_ps256(__m256 bg_r, __m256 bg_g, __m256 bg_b,
 }
 #endif
 
-static inline PyObject *blend_rgb_mode_simd(PyObject *args,
+#if SIMD_BLEND_MODES_X86 && defined(__SSE4_1__)
+static inline void load_color4(const BlendArray *input, npy_intp index,
+                               __m128 *r, __m128 *g, __m128 *b, __m128 *a) {
+    const npy_intp offset = index * input->channels;
+    const __m128 scale = _mm_set1_ps(255.0f);
+    const __m128 one = _mm_set1_ps(1.0f);
+    if (input->is_uint8) {
+        if (input->channels == 4) {
+            const __m128 inv255 = _mm_set1_ps(1.0f / 255.0f);
+            __m128i ri, gi, bi, ai;
+            load_rgba4_u8_to_u32_sse(input->u8 + offset, &ri, &gi, &bi, &ai);
+            *r = u32_to_unit_f32_sse(ri, inv255);
+            *g = u32_to_unit_f32_sse(gi, inv255);
+            *b = u32_to_unit_f32_sse(bi, inv255);
+            *a = _mm_div_ps(_mm_cvtepi32_ps(ai), scale);
+        } else {
+            const __m128 inv255 = _mm_set1_ps(1.0f / 255.0f);
+            load_rgb4_u8_to_unit_f32_sse(input->u8 + offset, inv255, r, g, b);
+            *a = one;
+        }
+        return;
+    }
+
+    // Preserve division-based normalization for the triplet modes.
+    if (input->channels == 4) {
+        load_rgba4_f32_to_unit_f32_sse(input->f32 + offset, one, r, g, b, a);
+        *a = _mm_div_ps(*a, scale);
+    } else {
+        load_rgb4_f32_to_unit_f32_sse(input->f32 + offset, _mm_set1_ps(1.0f), r, g, b);
+        *a = one;
+    }
+    *r = _mm_div_ps(*r, scale);
+    *g = _mm_div_ps(*g, scale);
+    *b = _mm_div_ps(*b, scale);
+}
+#endif
+
+#if SIMD_BLEND_MODES_X86 && defined(__AVX2__)
+static inline void load_color8(const BlendArray *input, npy_intp index,
+                               __m256 *r, __m256 *g, __m256 *b, __m256 *a) {
+    const npy_intp offset = index * input->channels;
+    const __m256 scale = _mm256_set1_ps(255.0f);
+    const __m256 one = _mm256_set1_ps(1.0f);
+    if (input->is_uint8) {
+        if (input->channels == 4) {
+            const __m256 inv255 = _mm256_set1_ps(1.0f / 255.0f);
+            __m256i ri, gi, bi, ai;
+            load_rgba8_u8_to_u32_avx2(input->u8 + offset, &ri, &gi, &bi, &ai);
+            *r = u32_to_unit_f32_avx2(ri, inv255);
+            *g = u32_to_unit_f32_avx2(gi, inv255);
+            *b = u32_to_unit_f32_avx2(bi, inv255);
+            *a = _mm256_div_ps(_mm256_cvtepi32_ps(ai), scale);
+        } else {
+            load_rgb8_u8(input->u8, 3, index, r, g, b);
+            *a = one;
+        }
+        return;
+    }
+
+    // Preserve division-based normalization for the triplet modes.
+    if (input->channels == 4) {
+        load_rgba8_f32_to_unit_f32_avx2(input->f32 + offset, one, r, g, b, a);
+        *a = _mm256_div_ps(*a, scale);
+    } else {
+        load_rgb8_f32_to_unit_f32_avx2(input->f32 + offset, _mm_set1_ps(1.0f), r, g, b);
+        *a = one;
+    }
+    *r = _mm256_div_ps(*r, scale);
+    *g = _mm256_div_ps(*g, scale);
+    *b = _mm256_div_ps(*b, scale);
+}
+#endif
+
+SIMD_BLEND_MODES_SPECIALIZE PyObject *blend_rgb_mode_simd(PyObject *args,
                                             blend_rgb_comp_fn comp_scalar,
                                             blend_rgb_comp_fn128 comp_sse,
                                             blend_rgb_comp_fn256 comp_avx)
@@ -4780,25 +4702,8 @@ static inline PyObject *blend_rgb_mode_simd(PyObject *args,
             __m256 fg_r, fg_g, fg_b, fg_a;
             __m256 comp_r, comp_g, comp_b;
 
-            if (background.is_uint8) {
-                load_rgb8_u8(background.u8, background.channels, index,
-                             &bg_r, &bg_g, &bg_b);
-                bg_a = load_alpha8_u8(background.u8, background.channels, index);
-            } else {
-                load_rgb8_f32(background.f32, background.channels, index,
-                              &bg_r, &bg_g, &bg_b);
-                bg_a = load_alpha8_f32(background.f32, background.channels, index);
-            }
-
-            if (foreground.is_uint8) {
-                load_rgb8_u8(foreground.u8, foreground.channels, index,
-                             &fg_r, &fg_g, &fg_b);
-                fg_a = load_alpha8_u8(foreground.u8, foreground.channels, index);
-            } else {
-                load_rgb8_f32(foreground.f32, foreground.channels, index,
-                              &fg_r, &fg_g, &fg_b);
-                fg_a = load_alpha8_f32(foreground.f32, foreground.channels, index);
-            }
+            load_color8(&background, index, &bg_r, &bg_g, &bg_b, &bg_a);
+            load_color8(&foreground, index, &fg_r, &fg_g, &fg_b, &fg_a);
 
             __m256 comp_alpha = _mm256_mul_ps(_mm256_min_ps(bg_a, fg_a), opacity256);
             __m256 new_alpha = mul_add_ps256(_mm256_sub_ps(one256, bg_a), comp_alpha, bg_a);
@@ -4839,25 +4744,8 @@ static inline PyObject *blend_rgb_mode_simd(PyObject *args,
             __m128 fg_r, fg_g, fg_b, fg_a;
             __m128 comp_r, comp_g, comp_b;
 
-            if (background.is_uint8) {
-                load_rgb4_u8(background.u8, background.channels, index,
-                             &bg_r, &bg_g, &bg_b);
-                bg_a = load_alpha4_u8(background.u8, background.channels, index);
-            } else {
-                load_rgb4_f32(background.f32, background.channels, index,
-                              &bg_r, &bg_g, &bg_b);
-                bg_a = load_alpha4_f32(background.f32, background.channels, index);
-            }
-
-            if (foreground.is_uint8) {
-                load_rgb4_u8(foreground.u8, foreground.channels, index,
-                             &fg_r, &fg_g, &fg_b);
-                fg_a = load_alpha4_u8(foreground.u8, foreground.channels, index);
-            } else {
-                load_rgb4_f32(foreground.f32, foreground.channels, index,
-                              &fg_r, &fg_g, &fg_b);
-                fg_a = load_alpha4_f32(foreground.f32, foreground.channels, index);
-            }
+            load_color4(&background, index, &bg_r, &bg_g, &bg_b, &bg_a);
+            load_color4(&foreground, index, &fg_r, &fg_g, &fg_b, &fg_a);
 
             __m128 comp_alpha = _mm_mul_ps(_mm_min_ps(bg_a, fg_a), opacity128);
             __m128 new_alpha = mul_add_ps128(_mm_sub_ps(one128, bg_a), comp_alpha, bg_a);

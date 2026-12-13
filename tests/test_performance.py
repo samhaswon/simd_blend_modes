@@ -13,8 +13,9 @@ from simd_blend_modes import _simd_blend_modes
 
 from blend_modes import blending_functions as reference
 
-WRITE_RESULTS_TO_README = True
+WRITE_RESULTS_TO_MARKDOWN = True
 README_PATH = Path(__file__).resolve().parents[1] / "README.md"
+BENCHMARKS_PATH = README_PATH.with_name("BENCHMARKS.md")
 PERF_RESULTS_START = "<!-- PERF_RESULTS_START -->"
 PERF_RESULTS_END = "<!-- PERF_RESULTS_END -->"
 
@@ -332,11 +333,7 @@ class TestPerformance(unittest.TestCase):
         columns = list(zip(*([headers] + rows))) if rows else [headers]
         widths = [max(len(item) for item in col) for col in columns]
 
-        def _format_row(values: List[str]) -> str:
-            padded = [val.ljust(widths[i]) for i, val in enumerate(values)]
-            return "| " + " | ".join(padded) + " |"
-
-        def _format_row_width(values: List[str], widths: List[int]) -> str:
+        def _format_row(values: List[str], widths: List[int]) -> str:
             padded = [val.ljust(widths[i]) for i, val in enumerate(values)]
             return "| " + " | ".join(padded) + " |"
 
@@ -378,45 +375,37 @@ class TestPerformance(unittest.TestCase):
         if summary_rows:
             summary_columns = list(zip(*([summary_headers] + summary_rows)))
             summary_widths = [max(len(item) for item in col) for col in summary_columns]
-            output_lines = [
-                "",
-                _format_row_width(summary_headers, summary_widths),
-                _format_row_width(["-" * width for width in summary_widths], summary_widths),
+            summary_lines = [
+                _format_row(summary_headers, summary_widths),
+                _format_row(["-" * width for width in summary_widths], summary_widths),
             ]
-            for row in summary_rows:
-                output_lines.append(_format_row_width(row, summary_widths))
+            summary_lines.extend(_format_row(row, summary_widths) for row in summary_rows)
         else:
-            output_lines = []
+            summary_lines = []
 
-        output_lines.extend(
-            [
-                "",
-                "<details>",
-                "<summary>Per-kernel, size, and type results</summary>",
-                "",
-                _format_row(headers),
-                _format_row(["-" * width for width in widths]),
-            ]
-        )
-        for row in rows:
-            output_lines.append(_format_row(row))
-        output_lines.append("</details>")
+        detail_lines = [
+            _format_row(headers, widths),
+            _format_row(["-" * width for width in widths], widths),
+        ]
+        detail_lines.extend(_format_row(row, widths) for row in rows)
+        summary_text = "\n".join(summary_lines)
+        detail_text = "\n".join(detail_lines)
+        print("\n\n".join(filter(None, (summary_text, detail_text))))
 
-        output_text = "\n".join(output_lines).lstrip("\n")
-        print(output_text)
-
-        if WRITE_RESULTS_TO_README:
+        self.assertTrue(results, "No performance results collected")
+        if WRITE_RESULTS_TO_MARKDOWN:
             readme_text = README_PATH.read_text(encoding="utf-8")
             start_idx = readme_text.find(PERF_RESULTS_START)
             end_idx = readme_text.find(PERF_RESULTS_END)
             if start_idx == -1 or end_idx == -1 or end_idx <= start_idx:
                 raise AssertionError("Performance markers not found in README.md")
             start_idx += len(PERF_RESULTS_START)
-            replacement = "\n" + output_text.rstrip("\n") + "\n"
+            replacement = "\n" + summary_text + "\n"
             updated = readme_text[:start_idx] + replacement + readme_text[end_idx:]
+            BENCHMARKS_PATH.write_text(
+                "# Benchmark results\n\n" + detail_text + "\n", encoding="utf-8"
+            )
             README_PATH.write_text(updated, encoding="utf-8")
-
-        self.assertTrue(results, "No performance results collected")
 
 
 if __name__ == "__main__":
