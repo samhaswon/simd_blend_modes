@@ -12,3 +12,4 @@ blend_modes/
 src/simd_blend_modes.egg-info
 dist/
 build/
+benchmarks/

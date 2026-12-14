@@ -4233,65 +4233,130 @@ static inline __m256 pow_5_12_mantissa_poly_ps256(__m256 mantissa)
     return result;
 }
 
-static inline float pow_5_12_scale(int remainder, int quotient)
-{
-    static const float scale_table[12] = {
-        1.0f,
-        1.3348398541700344f,
-        1.7817974362806785f,
-        2.3784142300054421f,
-        3.1748021039363992f,
-        4.2378523774371812f,
-        5.6568542494923806f,
-        7.5509945014535473f,
-        10.079368399158986f,
-        13.454342644059432f,
-        17.959392772949972f,
-        23.972913230026901f,
-    };
-    return ldexpf(scale_table[remainder], 5 * quotient);
-}
+/* Precomputed ldexpf(scale_table[e % 12], 5 * (e / 12)) for every biased
+ * exponent field in [0, 127], which is every exponent a lane clamped to
+ * [0, 1] can present. With e = field - 126 the split is floor(e / 12) and
+ * e - 12 * floor(e / 12); the scale table spans [1, 24] and the power of two
+ * spans [2^-55, 2^0], so each product stays normal and the exponent addition
+ * is exact. See benchmarks/lch/experiments/make_pow512_table.py. */
+
+static const float pow_5_12_scale_by_exponent[128] = {
+    1.5700924586837752e-16f, 2.0958219885829208e-16f,
+    2.797586717606378e-16f, 3.734330246157722e-16f,
+    4.984732841203924e-16f, 6.653820058829224e-16f,
+    8.881784197001252e-16f, 1.1855759522294867e-15f,
+    1.5825540311815077e-15f, 2.1124561921985237e-15f,
+    2.8197907155348637e-15f, 3.763969027514574e-15f,
+    5.0242958677880805e-15f, 6.706630363465347e-15f,
+    8.952277496340409e-15f, 1.1949856787704711e-14f,
+    1.5951145091852556e-14f, 2.1292224188253518e-14f,
+    2.842170943040401e-14f, 3.7938430471343576e-14f,
+    5.0641728997808245e-14f, 6.759859815035276e-14f,
+    9.023330289711564e-14f, 1.2044700888046638e-13f,
+    1.6077746776921858e-13f, 2.146121716308911e-13f,
+    2.864728798828931e-13f, 3.8239541720655075e-13f,
+    5.104366429392818e-13f, 6.813511740241126e-13f,
+    9.094947017729282e-13f, 1.2140297750829944e-12f,
+    1.6205353279298638e-12f, 2.1631551408112883e-12f,
+    2.8874656927077005e-12f, 3.854304284174924e-12f,
+    5.1448789686149945e-12f, 6.867589492188515e-12f,
+    9.167132156252579e-12f, 1.2236653350609624e-11f,
+    1.6333972574057017e-11f, 2.1803237568771602e-11f,
+    2.9103830456733704e-11f, 3.884895280265582e-11f,
+    5.185713049375564e-11f, 6.922096450596122e-11f,
+    9.239890216664642e-11f, 1.2333773709359757e-10f,
+    1.6463612699567982e-10f, 2.1976286375003248e-10f,
+    2.933482290000825e-10f, 3.9157290721950797e-10f,
+    5.226871223698246e-10f, 6.977036022006913e-10f,
+    9.313225746154785e-10f, 1.2431664896849863e-09f,
+    1.6594281758001806e-09f, 2.215070864190759e-09f,
+    2.9567648693326853e-09f, 3.946807586995122e-09f,
+    5.268356063861754e-09f, 7.032411640001039e-09f,
+    9.38714332800264e-09f, 1.2530333031024255e-08f,
+    1.6725987915834386e-08f, 2.232651527042212e-08f,
+    2.9802322387695312e-08f, 3.978132766991956e-08f,
+    5.310170162560578e-08f, 7.08822676541043e-08f,
+    9.461647581864593e-08f, 1.262978427838439e-07f,
+    1.6858739404357614e-07f, 2.2503717248003326e-07f,
+    3.003885864960845e-07f, 4.0097065699277616e-07f,
+    5.352316133067003e-07f, 7.144484886535079e-07f,
+    9.5367431640625e-07f, 1.273002485437426e-06f,
+    1.699254452019385e-06f, 2.2682325649313374e-06f,
+    3.0277272261966697e-06f, 4.041530969083005e-06f,
+    5.3947966093944364e-06f, 7.201189519361064e-06f,
+    9.612434767874704e-06f, 1.2831061023768837e-05f,
+    1.712741162581441e-05f, 2.286235163691225e-05f,
+    3.0517578125e-05f, 4.073607953399763e-05f,
+    5.437614246462032e-05f, 7.25834420778028e-05f,
+    9.688727123829343e-05f, 0.00012932899101065617f,
+    0.00017263349150062197f, 0.00023043806461955406f,
+    0.0003075979125719905f, 0.0004105939527606028f,
+    0.0005480771720260612f, 0.000731595252381192f,
+    0.0009765625f, 0.0013035545450879242f,
+    0.0017400365588678501f, 0.0023226701464896895f,
+    0.00310039267962539f, 0.004138527712340997f,
+    0.005524271728019903f, 0.00737401806782573f,
+    0.009843133202303697f, 0.013139006488339289f,
+    0.017538469504833957f, 0.023411048076198145f,
+    0.03125f, 0.041713745442813574f,
+    0.055681169883771205f, 0.07432544468767006f,
+    0.09921256574801247f, 0.1324328867949119f,
+    0.1767766952966369f, 0.23596857817042335f,
+    0.3149802624737183f, 0.42044820762685725f,
+    0.5612310241546866f, 0.7491535384383406f,
+    1.0f, 1.3348398541700344f,
+};
 
 static inline __m128 pow_1_over_2_4_approx_ps128(__m128 value)
 {
-    float lanes[4], mantissas[4], scales[4];
-    _mm_storeu_ps(lanes, clamp01_ps128(value));
-    for (int i = 0; i < 4; ++i) {
-        int exponent = 0;
-        mantissas[i] = frexpf(lanes[i], &exponent);
-        int quotient = exponent / 12;
-        int remainder = exponent % 12;
-        if (remainder < 0) {
-            remainder += 12;
-            --quotient;
-        }
-        scales[i] = lanes[i] > 0.0f ? pow_5_12_scale(remainder, quotient) : 0.0f;
+    __m128 clamped = clamp01_ps128(value);
+    __m128i bits = _mm_castps_si128(clamped);
+    const __m128i mantissa_mask = _mm_set1_epi32(0x007FFFFF);
+    const __m128i half_bias = _mm_set1_epi32(0x3F000000);
+    __m128i exponent_field =
+        _mm_and_si128(_mm_srli_epi32(bits, 23), _mm_set1_epi32(0xFF));
+    __m128i mantissa_bits = _mm_or_si128(_mm_and_si128(bits, mantissa_mask),
+                                         half_bias);
+    __m128 mantissa = _mm_castsi128_ps(mantissa_bits);
+    int scale_fields[4];
+    _mm_storeu_si128((__m128i *)scale_fields, exponent_field);
+    float scale_lanes[4];
+    for (int lane = 0; lane < 4; ++lane) {
+        scale_lanes[lane] = pow_5_12_scale_by_exponent[scale_fields[lane] & 127];
     }
-
-    __m128 mantissa = _mm_loadu_ps(mantissas);
-    __m128 scale = _mm_loadu_ps(scales);
-    return clamp01_ps128(_mm_mul_ps(pow_5_12_mantissa_poly_ps128(mantissa), scale));
+    __m128 scale = _mm_loadu_ps(scale_lanes);
+    /* The scalar loop guards the scale with `lane > 0.0f`. A non-negative
+       clamped lane has a non-negative bit pattern, so comparing the bits with
+       zero is the same test without leaving the vector domain. Subnormal lanes
+       cannot influence this result: they sit far below the 0.0031308
+       threshold, where linear_to_srgb selects the linear branch. */
+    __m128 positive = _mm_castsi128_ps(_mm_cmpgt_epi32(bits, _mm_setzero_si128()));
+    return clamp01_ps128(_mm_mul_ps(pow_5_12_mantissa_poly_ps128(mantissa),
+                                    _mm_and_ps(scale, positive)));
 }
 
 static inline __m256 pow_1_over_2_4_approx_ps256(__m256 value)
 {
-    float lanes[8], mantissas[8], scales[8];
-    _mm256_storeu_ps(lanes, clamp01_ps(value));
-    for (int i = 0; i < 8; ++i) {
-        int exponent = 0;
-        mantissas[i] = frexpf(lanes[i], &exponent);
-        int quotient = exponent / 12;
-        int remainder = exponent % 12;
-        if (remainder < 0) {
-            remainder += 12;
-            --quotient;
-        }
-        scales[i] = lanes[i] > 0.0f ? pow_5_12_scale(remainder, quotient) : 0.0f;
-    }
-
-    __m256 mantissa = _mm256_loadu_ps(mantissas);
-    __m256 scale = _mm256_loadu_ps(scales);
-    return clamp01_ps(_mm256_mul_ps(pow_5_12_mantissa_poly_ps256(mantissa), scale));
+    __m256 clamped = clamp01_ps(value);
+    __m256i bits = _mm256_castps_si256(clamped);
+    const __m256i mantissa_mask = _mm256_set1_epi32(0x007FFFFF);
+    const __m256i half_bias = _mm256_set1_epi32(0x3F000000);
+    __m256i exponent_field =
+        _mm256_and_si256(_mm256_srli_epi32(bits, 23), _mm256_set1_epi32(0xFF));
+    __m256i mantissa_bits = _mm256_or_si256(_mm256_and_si256(bits, mantissa_mask),
+                                            half_bias);
+    __m256 mantissa = _mm256_castsi256_ps(mantissa_bits);
+    __m256 scale = _mm256_i32gather_ps(pow_5_12_scale_by_exponent,
+                                       exponent_field, 4);
+    /* The scalar loop guards the scale with `lane > 0.0f`. A non-negative
+       clamped lane has a non-negative bit pattern, so comparing the bits with
+       zero is the same test without leaving the vector domain. Subnormal lanes
+       cannot influence this result: they sit far below the 0.0031308
+       threshold, where linear_to_srgb selects the linear branch. */
+    __m256 positive = _mm256_castsi256_ps(_mm256_cmpgt_epi32(bits,
+                                                              _mm256_setzero_si256()));
+    return clamp01_ps(_mm256_mul_ps(pow_5_12_mantissa_poly_ps256(mantissa),
+                                    _mm256_and_ps(scale, positive)));
 }
 
 static inline __m128 srgb_to_linear_ps128(__m128 value)
@@ -4340,6 +4405,102 @@ static inline __m256 linear_to_srgb_ps256(__m256 value)
     return clamp01_ps(select_ps256(pow_mask, pow_part, linear));
 }
 
+/* Match glibc cbrtf on the positive normal lanes in the nonlinear Lab branch.
+ * The float rounding before cubing and the float cube both reach the output.
+ * A one-ULP change can shift the hue of a near-neutral color. */
+#if defined(__GLIBC__) && defined(__AVX2__)
+static inline __m256d cbrt_root3_pd4(__m256d remainder)
+{
+    __m256d below_two = _mm256_cmp_pd(remainder, _mm256_set1_pd(1.5), _CMP_LT_OQ);
+    __m256d not_two = _mm256_blendv_pd(_mm256_set1_pd(1.2599210498948732),
+                                       _mm256_set1_pd(1.0),
+                                       _mm256_cmp_pd(remainder,
+                                                     _mm256_set1_pd(0.5),
+                                                     _CMP_LT_OQ));
+    return _mm256_blendv_pd(_mm256_set1_pd(1.5874010519681996), not_two, below_two);
+}
+
+static inline __m256d cbrt_halley_pd4(__m256d mantissa, __m256d root3)
+{
+    __m256d estimate = _mm256_add_pd(
+        _mm256_mul_pd(_mm256_sub_pd(_mm256_set1_pd(0.6975704602079228),
+                                    _mm256_mul_pd(_mm256_set1_pd(0.19150216167871906),
+                                                  mantissa)),
+                      mantissa),
+        _mm256_set1_pd(0.49265962052896956));
+    __m128 estimate_float = _mm256_cvtpd_ps(estimate);
+    __m128 cubed = _mm_mul_ps(_mm_mul_ps(estimate_float, estimate_float),
+                              estimate_float);
+    __m256d estimate_double = _mm256_cvtps_pd(estimate_float);
+    __m256d cubed_double = _mm256_cvtps_pd(cubed);
+    __m256d numerator = _mm256_mul_pd(
+        _mm256_add_pd(_mm256_add_pd(mantissa, mantissa), cubed_double),
+        estimate_double);
+    __m256d denominator = _mm256_add_pd(mantissa,
+                                        _mm256_add_pd(cubed_double, cubed_double));
+    return _mm256_mul_pd(_mm256_div_pd(numerator, denominator), root3);
+}
+
+static inline __m128i cbrt_exponent_split_epi32(__m128i exponent_field,
+                                                __m128i *remainder)
+{
+    __m128i thirds = _mm_srli_epi32(_mm_mullo_epi32(exponent_field,
+                                                    _mm_set1_epi32(43691)), 17);
+    *remainder = _mm_sub_epi32(exponent_field,
+                               _mm_add_epi32(_mm_add_epi32(thirds, thirds), thirds));
+    /* 2^floor(e/3) is an exact exponent-field shift, and 127 + third is
+       thirds + 85. Lanes at or below 216/24389 are discarded by the caller's
+       blend, and the split is defined for every field, so no guard is needed. */
+    return _mm_slli_epi32(_mm_add_epi32(thirds, _mm_set1_epi32(85)), 23);
+}
+
+static inline __m128 cbrt_exact_ps128(__m128 value)
+{
+    __m128i bits = _mm_castps_si128(value);
+    __m128i exponent_field =
+        _mm_and_si128(_mm_srli_epi32(bits, 23), _mm_set1_epi32(0xFF));
+    /* frexpf's mantissa: the lane's own mantissa bits with the exponent field
+       rewritten to 126, which puts it in [0.5, 1). */
+    __m128 mantissa = _mm_castsi128_ps(_mm_or_si128(
+        _mm_and_si128(bits, _mm_set1_epi32(0x007FFFFF)),
+        _mm_set1_epi32(0x3F000000)));
+    __m128i remainder;
+    __m128 scale = _mm_castsi128_ps(cbrt_exponent_split_epi32(exponent_field,
+                                                              &remainder));
+    __m256d root3 = cbrt_root3_pd4(_mm256_cvtepi32_pd(remainder));
+    __m128 scaled = _mm256_cvtpd_ps(cbrt_halley_pd4(_mm256_cvtps_pd(mantissa),
+                                                    root3));
+    return _mm_mul_ps(scaled, scale);
+}
+
+static inline __m256 cbrt_exact_ps256(__m256 value)
+{
+    __m256i bits = _mm256_castps_si256(value);
+    __m256i exponent_field =
+        _mm256_and_si256(_mm256_srli_epi32(bits, 23), _mm256_set1_epi32(0xFF));
+    __m256 mantissa = _mm256_castsi256_ps(_mm256_or_si256(
+        _mm256_and_si256(bits, _mm256_set1_epi32(0x007FFFFF)),
+        _mm256_set1_epi32(0x3F000000)));
+    __m256i thirds = _mm256_srli_epi32(
+        _mm256_mullo_epi32(exponent_field, _mm256_set1_epi32(43691)), 17);
+    __m256i remainder = _mm256_sub_epi32(
+        exponent_field, _mm256_add_epi32(_mm256_add_epi32(thirds, thirds), thirds));
+    __m256 scale = _mm256_castsi256_ps(_mm256_slli_epi32(
+        _mm256_add_epi32(thirds, _mm256_set1_epi32(85)), 23));
+    __m256d root3_low = cbrt_root3_pd4(
+        _mm256_cvtepi32_pd(_mm256_castsi256_si128(remainder)));
+    __m256d root3_high = cbrt_root3_pd4(
+        _mm256_cvtepi32_pd(_mm256_extracti128_si256(remainder, 1)));
+    __m128 scaled_low = _mm256_cvtpd_ps(cbrt_halley_pd4(
+        _mm256_cvtps_pd(_mm256_castps256_ps128(mantissa)), root3_low));
+    __m128 scaled_high = _mm256_cvtpd_ps(cbrt_halley_pd4(
+        _mm256_cvtps_pd(_mm256_extractf128_ps(mantissa, 1)), root3_high));
+    __m256 scaled = _mm256_insertf128_ps(_mm256_castps128_ps256(scaled_low),
+                                          scaled_high, 1);
+    return _mm256_mul_ps(scaled, scale);
+}
+#endif
+
 static inline __m128 xyz_to_lab_component_ps128(__m128 value)
 {
     __m128 epsilon = _mm_set1_ps(216.0f / 24389.0f);
@@ -4348,12 +4509,16 @@ static inline __m128 xyz_to_lab_component_ps128(__m128 value)
                                           _mm_set1_ps(16.0f)),
                                _mm_set1_ps(116.0f));
     __m128 cbrt_mask = _mm_cmpgt_ps(value, epsilon);
+#if defined(__GLIBC__) && defined(__AVX2__)
+    return select_ps128(cbrt_mask, cbrt_exact_ps128(value), linear);
+#else
     float lanes[4], converted[4];
     _mm_storeu_ps(lanes, value);
     for (int i = 0; i < 4; ++i) {
         converted[i] = lanes[i] > (216.0f / 24389.0f) ? cbrtf(lanes[i]) : 0.0f;
     }
     return select_ps128(cbrt_mask, _mm_loadu_ps(converted), linear);
+#endif
 }
 
 static inline __m256 xyz_to_lab_component_ps256(__m256 value)
@@ -4364,12 +4529,16 @@ static inline __m256 xyz_to_lab_component_ps256(__m256 value)
                                                 _mm256_set1_ps(16.0f)),
                                   _mm256_set1_ps(116.0f));
     __m256 cbrt_mask = _mm256_cmp_ps(value, epsilon, _CMP_GT_OQ);
+#if defined(__GLIBC__) && defined(__AVX2__)
+    return select_ps256(cbrt_mask, cbrt_exact_ps256(value), linear);
+#else
     float lanes[8], converted[8];
     _mm256_storeu_ps(lanes, value);
     for (int i = 0; i < 8; ++i) {
         converted[i] = lanes[i] > (216.0f / 24389.0f) ? cbrtf(lanes[i]) : 0.0f;
     }
     return select_ps256(cbrt_mask, _mm256_loadu_ps(converted), linear);
+#endif
 }
 
 static inline __m128 lab_to_xyz_component_ps128(__m128 value)
@@ -4500,6 +4669,20 @@ static inline void lab_to_rgb_ps256(__m256 l, __m256 a, __m256 lab_b,
     *b = linear_to_srgb_ps256(blue);
 }
 
+static inline __m128 rgb_to_lab_l_ps128(__m128 r, __m128 g, __m128 b)
+{
+    __m128 red = srgb_to_linear_ps128(r);
+    __m128 green = srgb_to_linear_ps128(g);
+    __m128 blue = srgb_to_linear_ps128(b);
+
+    __m128 y = mul_add_ps128(red, _mm_set1_ps(0.2126729f),
+               mul_add_ps128(green, _mm_set1_ps(0.7151522f),
+                             _mm_mul_ps(blue, _mm_set1_ps(0.0721750f))));
+
+    __m128 fy = xyz_to_lab_component_ps128(y);
+    return _mm_sub_ps(_mm_mul_ps(_mm_set1_ps(116.0f), fy), _mm_set1_ps(16.0f));
+}
+
 static inline void lch_blend_ps128(__m128 bg_r, __m128 bg_g, __m128 bg_b,
                                    __m128 fg_r, __m128 fg_g, __m128 fg_b,
                                    int use_l, int use_c, int use_h,
@@ -4507,15 +4690,34 @@ static inline void lch_blend_ps128(__m128 bg_r, __m128 bg_g, __m128 bg_b,
 {
     __m128 bg_l, bg_a, bg_lab_b;
     __m128 fg_l, fg_a, fg_lab_b;
-    rgb_to_lab_ps128(bg_r, bg_g, bg_b, &bg_l, &bg_a, &bg_lab_b);
-    rgb_to_lab_ps128(fg_r, fg_g, fg_b, &fg_l, &fg_a, &fg_lab_b);
+    __m128 zero = _mm_set1_ps(0.0f);
+
+    /* lch_color reads lightness from the background only and lch_lightness
+       reads it from the foreground only, so on that side fx and fz are dead and
+       cbrt(y) alone produces the channel the blend consumes. The channels the
+       blend does not read are filled with zero and dropped by the optimiser.
+       lch_hue and lch_chroma scale chroma or hue and need every channel of
+       both sides, so they keep the full conversion. */
+    if (use_c && use_h) {
+        bg_l = rgb_to_lab_l_ps128(bg_r, bg_g, bg_b);
+        bg_a = zero;
+        bg_lab_b = zero;
+    } else {
+        rgb_to_lab_ps128(bg_r, bg_g, bg_b, &bg_l, &bg_a, &bg_lab_b);
+    }
+    if (use_l && !use_c && !use_h) {
+        fg_l = rgb_to_lab_l_ps128(fg_r, fg_g, fg_b);
+        fg_a = zero;
+        fg_lab_b = zero;
+    } else {
+        rgb_to_lab_ps128(fg_r, fg_g, fg_b, &fg_l, &fg_a, &fg_lab_b);
+    }
 
     __m128 out_l = use_l ? fg_l : bg_l;
     __m128 out_a = bg_a;
     __m128 out_lab_b = bg_lab_b;
     __m128 bg_chroma = _mm_sqrt_ps(mul_add_ps128(bg_a, bg_a, _mm_mul_ps(bg_lab_b, bg_lab_b)));
     __m128 fg_chroma = _mm_sqrt_ps(mul_add_ps128(fg_a, fg_a, _mm_mul_ps(fg_lab_b, fg_lab_b)));
-    __m128 zero = _mm_set1_ps(0.0f);
 
     if (use_c && use_h) {
         out_a = fg_a;
@@ -4535,6 +4737,21 @@ static inline void lch_blend_ps128(__m128 bg_r, __m128 bg_g, __m128 bg_b,
     lab_to_rgb_ps128(out_l, out_a, out_lab_b, out_r, out_g, out_b);
 }
 
+static inline __m256 rgb_to_lab_l_ps256(__m256 r, __m256 g, __m256 b)
+{
+    __m256 red = srgb_to_linear_ps256(r);
+    __m256 green = srgb_to_linear_ps256(g);
+    __m256 blue = srgb_to_linear_ps256(b);
+
+    __m256 y = mul_add_ps256(red, _mm256_set1_ps(0.2126729f),
+               mul_add_ps256(green, _mm256_set1_ps(0.7151522f),
+                             _mm256_mul_ps(blue, _mm256_set1_ps(0.0721750f))));
+
+    __m256 fy = xyz_to_lab_component_ps256(y);
+    return _mm256_sub_ps(_mm256_mul_ps(_mm256_set1_ps(116.0f), fy),
+                         _mm256_set1_ps(16.0f));
+}
+
 static inline void lch_blend_ps256(__m256 bg_r, __m256 bg_g, __m256 bg_b,
                                    __m256 fg_r, __m256 fg_g, __m256 fg_b,
                                    int use_l, int use_c, int use_h,
@@ -4542,8 +4759,28 @@ static inline void lch_blend_ps256(__m256 bg_r, __m256 bg_g, __m256 bg_b,
 {
     __m256 bg_l, bg_a, bg_lab_b;
     __m256 fg_l, fg_a, fg_lab_b;
-    rgb_to_lab_ps256(bg_r, bg_g, bg_b, &bg_l, &bg_a, &bg_lab_b);
-    rgb_to_lab_ps256(fg_r, fg_g, fg_b, &fg_l, &fg_a, &fg_lab_b);
+    __m256 zero = _mm256_set1_ps(0.0f);
+
+    /* lch_color reads lightness from the background only and lch_lightness
+       reads it from the foreground only, so on that side fx and fz are dead and
+       cbrt(y) alone produces the channel the blend consumes. The channels the
+       blend does not read are filled with zero and dropped by the optimiser.
+       lch_hue and lch_chroma scale chroma or hue and need every channel of
+       both sides, so they keep the full conversion. */
+    if (use_c && use_h) {
+        bg_l = rgb_to_lab_l_ps256(bg_r, bg_g, bg_b);
+        bg_a = zero;
+        bg_lab_b = zero;
+    } else {
+        rgb_to_lab_ps256(bg_r, bg_g, bg_b, &bg_l, &bg_a, &bg_lab_b);
+    }
+    if (use_l && !use_c && !use_h) {
+        fg_l = rgb_to_lab_l_ps256(fg_r, fg_g, fg_b);
+        fg_a = zero;
+        fg_lab_b = zero;
+    } else {
+        rgb_to_lab_ps256(fg_r, fg_g, fg_b, &fg_l, &fg_a, &fg_lab_b);
+    }
 
     __m256 out_l = use_l ? fg_l : bg_l;
     __m256 out_a = bg_a;
@@ -4554,7 +4791,6 @@ static inline void lch_blend_ps256(__m256 bg_r, __m256 bg_g, __m256 bg_b,
     __m256 fg_chroma = _mm256_sqrt_ps(
         mul_add_ps256(fg_a, fg_a, _mm256_mul_ps(fg_lab_b, fg_lab_b))
     );
-    __m256 zero = _mm256_set1_ps(0.0f);
 
     if (use_c && use_h) {
         out_a = fg_a;
